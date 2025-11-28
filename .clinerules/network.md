@@ -82,9 +82,45 @@ import { mockFetchForTesting } from "@/shared/net"
   // Original fetch is restored when the Promise from the callback settles
 ```
 
+## CLI Network Considerations
+
+When working with the CLI, network requests should be handled through the host bridge communication layer. The CLI uses the same network utilities as the extension but must ensure proxy configuration is properly inherited from the extension host environment.
+
+### CLI-Specific Network Handling
+
+The CLI should:
+- Use the same `@/shared/net` utilities as extension code
+- Ensure proxy settings from `.clineignore` are respected
+- Handle connection errors gracefully through the host bridge
+- Implement retry logic for network requests
+- Log network activity through the CLI's logging system
+
+### Example CLI Network Usage
+
+```go
+// CLI network request with proxy support
+import (
+    "cline/pkg/common/net"
+    "cline/pkg/hostbridge"
+)
+
+func makeNetworkRequest(client *hostbridge.Client, url string) error {
+    // Use proxy-aware network utilities
+    response, err := net.Fetch(url)
+    if err != nil {
+        return fmt.Errorf("network error: %w", err)
+    }
+    
+    // Process response through host bridge
+    _, err = client.ProcessResponse(response)
+    return err
+}
+```
+
 ## Verification
 
 If you are adding a new network call or integration:
 1.  Check `@/shared/net.ts` is imported.
 2.  Ensure `fetch` or `getAxiosSettings` is being used.
 3.  Verify that third-party clients are configured to use the custom fetch.
+4.  For CLI components, verify host bridge communication is used for network requests

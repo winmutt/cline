@@ -4,6 +4,40 @@
 
 Cline is a VSCode extension that provides AI assistance through a combination of a core extension backend and a React-based webview frontend. The extension is built with TypeScript and follows a modular architecture pattern.
 
+## CLI Integration
+
+The Cline CLI provides command-line interface access to Cline's core functionality and integrates with the VSCode extension through the host bridge pattern. Both the extension and CLI share the same core functionality but operate through different communication channels:
+
+- **CLI**: Go-based command-line interface using `cli/pkg/hostbridge/` for communication
+- **Extension**: TypeScript-based VSCode extension using `src/hosts/` for communication
+- **Shared Core**: Both use the same `src/core/controller/index.ts` for state management and task execution
+
+```mermaid
+graph LR
+    subgraph ClineCLI[CLI Frontend]
+        CLIApp[CLI Main App<br/>cli/cmd/cline/main.go]
+        CLICommands[CLI Commands<br/>cli/cmd/cline/commands/]
+        CLITerminal[Terminal Interface]
+    end
+
+    subgraph VSCodeExtension[VSCode Extension]
+        ExtensionEntry[Extension Entry<br/>src/extension.ts]
+        WebviewProvider[WebviewProvider<br/>src/core/webview/index.ts]
+        Controller[Controller<br/>src/core/controller/index.ts]
+        Task[Task<br/>src/core/task/index.ts]
+    end
+
+    subgraph SharedCore[Shared Core Extension]
+        GlobalState[VSCode Global State]
+        SecretsStorage[VSCode Secrets Storage]
+        McpHub[McpHub<br/>src/services/mcp/McpHub.ts]
+    end
+
+    CLIApp -->|Host Bridge| SharedCore
+    ExtensionEntry -->|Webview| SharedCore
+    SharedCore -->|API Requests| apiProviders
+```
+
 ## Architecture Overview
 
 ```mermaid

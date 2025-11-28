@@ -1,6 +1,6 @@
 # Cline Protobuf Development Guide
 
-This guide outlines how to add new gRPC endpoints for communication between the webview (frontend) and the extension host (backend).
+This guide outlines how to add new gRPC endpoints for communication between the webview (frontend) and the extension host (backend), including CLI-specific patterns.
 
 ## Overview
 
@@ -8,35 +8,73 @@ Cline uses [Protobuf](https://protobuf.dev/) to define a strongly-typed API, ens
 
 ## Key Concepts & Best Practices
 
--   **File Structure**: Each feature domain should have its own `.proto` file (e.g., `account.proto`, `task.proto`).
+-   **File Structure**: Each feature domain should have its own `.proto` file (e.g., `account.proto`, `task.proto`, `cli.proto`).
 -   **Message Design**:
     -   For simple, single-value data, use the shared types in `proto/common.proto` (e.g., `StringRequest`, `Empty`, `Int64Request`). This promotes consistency.
     -   For complex data structures, define custom messages within the feature's `.proto` file (see `task.proto` for examples like `NewTaskRequest`).
 -   **Naming Conventions**:
-    -   Services: `PascalCaseService` (e.g., `AccountService`).
-    -   RPCs: `camelCase` (e.g., `accountEmailIdentified`).
-    -   Messages: `PascalCase` (e.g., `StringRequest`).
+    -   Services: `PascalCaseService` (e.g., `AccountService`, `CliService`).
+    -   RPCs: `camelCase` (e.g., `accountEmailIdentified`, `cliExecuteTask`).
+    -   Messages: `PascalCase` (e.g., `StringRequest`, `CliTaskRequest`).
 -   **Streaming**: For server-to-client streaming, use the `stream` keyword on the response type. See `subscribeToAuthCallback` in `account.proto` for an example.
 
 ---
 
 ## 4-Step Development Workflow
 
-Here’s how to add a new RPC, using `scrollToSettings` as an example.
+Here's how to add a new RPC, using `cliExecuteTask` as an example.
 
 ### 1. Define the RPC in a `.proto` File
 
 Add your service method to the appropriate file in the `proto/` directory.
 
-**File: `proto/ui.proto`**
+**File: `proto/cli.proto`**
 ```proto
-service UiService {
-  // ... other RPCs
-  // Scrolls to a specific settings section in the settings view
-  rpc scrollToSettings(StringRequest) returns (KeyValuePair);
+service CliService {
+  // Execute a task from CLI
+  rpc cliExecuteTask(CliTaskRequest) returns (CliTaskResponse);
+  
+  // Get CLI configuration
+  rpc cliGetConfig(CliConfigRequest) returns (CliConfigResponse);
+  
+  // List MCP servers for CLI
+  rpc cliListMcpServers(CliMcpRequest) returns (CliMcpResponse);
 }
 ```
-Here, we use the common `StringRequest` and `KeyValuePair` types.
+
+**File: `proto/cli.proto`**
+```proto
+message CliTaskRequest {
+  string task = 1;
+  string mode = 2;
+  string file = 3;
+}
+
+message CliTaskResponse {
+  string result = 1;
+  repeated string messages = 2;
+  string taskId = 3;
+}
+
+message CliConfigRequest {
+  string key = 1;
+}
+
+message CliConfigResponse {
+  string value = 1;
+  map<string, string> config = 2;
+}
+
+message CliMcpRequest {
+  string serverId = 1;
+}
+
+message CliMcpResponse {
+  string serverName = 1;
+  string status = 2;
+  repeated string tools = 3;
+}
+```
 
 ### 2. Compile Definitions
 
@@ -50,40 +88,131 @@ This command compiles all `.proto` files and outputs the generated code to `src/
 
 Create the RPC implementation in the backend. Handlers are located in `src/core/controller/[service-name]/`.
 
-**File: `src/core/controller/ui/scrollToSettings.ts`**
+**File: `src/core/controller/cli/cliExecuteTask.ts`**
 ```typescript
 import { Controller } from ".."
-import { StringRequest, KeyValuePair } from "../../../shared/proto/common"
+import { CliTaskRequest, CliTaskResponse } from "../../../shared/proto/cli"
 
 /**
- * Executes a scroll to settings action
+ * Executes a CLI task
  * @param controller The controller instance
- * @param request The request containing the ID of the settings section to scroll to
- * @returns KeyValuePair with action and value fields for the UI to process
+ * @param request The request containing the task details
+ * @returns CliTaskResponse with result and messages
  */
-export async function scrollToSettings(controller: Controller, request: StringRequest): Promise<KeyValuePair> {
-	return KeyValuePair.create({
-		key: "scrollToSettings",
-		value: request.value || "",
-	})
+export async function cliExecuteTask(controller: Controller, request: CliTaskRequest): Promise<CliTaskResponse> {
+    // Handle task execution through controller
+    const result = await controller.executeTask(request.task, request.mode, request.file)
+    
+    return CliTaskResponse.create({
+        result: result.result,
+        messages: result.messages || [],
+        taskId: result.taskId || "",
+    })
 }
 ```
 
-### 4. Call the RPC from the Webview
+**File: `src/core/controller/cli/cliGetConfig.ts`**
+```typescript
+import { Controller } from ".."
+import { CliConfigRequest, CliConfigResponse } from "../../../shared/proto/cli"
 
-Call the new RPC from a React component in `webview-ui/`. The generated client makes this simple.
+/**
+ * Gets CLI configuration
+ * @param controller The controller instance
+ * @param request The request containing config key or empty for all
+ * @returns CliConfigResponse with config values
+ */
+export async function cliGetConfig(controller: Controller, request: CliConfigRequest): Promise<CliConfigResponse> {
+    const config = await controller.getConfig(request.key)
+    
+    return CliConfigResponse.create({
+        value: config.value || "",
+        config: config.config || new Map(),
+    })
+}
+```
 
-**File: `webview-ui/src/components/browser/BrowserSettingsMenu.tsx`** (Example)
-```tsx
-import { UiServiceClient } from "../../../services/grpc"
-import { StringRequest } from "../../../../shared/proto/common"
+### 4. Call the RPC from CLI
 
-// ... inside a React component
-const handleMenuClick = async () => {
-    try {
-        await UiServiceClient.scrollToSettings(StringRequest.create({ value: "browser" }))
-    } catch (error) {
-        console.error("Error scrolling to browser settings:", error)
+Call the new RPC from CLI commands. The generated client makes this simple.
+
+**File: `cli/pkg/hostbridge/cli_client.go`**
+```go
+// CLI host bridge client
+import (
+    "cline/pkg/generated/proto/cli"
+    "cline/pkg/hostbridge"
+)
+
+type CliClient struct {
+    client hostbridge.HostBridgeServiceClient
+}
+
+func NewCliClient(client hostbridge.HostBridgeServiceClient) *CliClient {
+    return &CliClient{client: client}
+}
+
+func (c *CliClient) ExecuteTask(task string) (*cli.CliTaskResponse, error) {
+    response, err := c.client.CliExecuteTask(context.Background(), &cli.CliTaskRequest{
+        Task: task,
+        Mode: "act",
+    })
+    
+    if err != nil {
+        return nil, err
+    }
+    
+    return response, nil
+}
+```
+
+**File: `cli/cmd/cline/commands/task.go`**
+```go
+// CLI task command implementation
+import (
+    "cline/pkg/hostbridge"
+    "cline/pkg/cli"
+    "github.com/spf13/cobra"
+)
+
+func NewTaskCommand(client *hostbridge.Client) *cobra.Command {
+    return &cobra.Command{
+        Use:   "task [description]",
+        Short: "Create a new task from CLI",
+        Args:  cobra.MaximumNArgs(1),
+        Run: func(cmd *cobra.Command, args []string) {
+            task := args[0]
+            result, err := client.ExecuteTask(task)
+            if err != nil {
+                fmt.Printf("Error: %v\n", err)
+                return
+            }
+            fmt.Printf("Result: %s\n", result.Result)
+        },
+    }
+}
+```
+
+**File: `cli/cmd/cline/commands/config.go`**
+```go
+// CLI config command implementation
+import (
+    "cline/pkg/hostbridge"
+    "github.com/spf13/cobra"
+)
+
+func NewConfigCommand(client *hostbridge.Client) *cobra.Command {
+    return &cobra.Command{
+        Use:   "config",
+        Short: "Manage Cline configuration from CLI",
+        Run: func(cmd *cobra.Command, args []string) {
+            config, err := client.GetConfig()
+            if err != nil {
+                fmt.Printf("Error getting config: %v\n", err)
+                return
+            }
+            fmt.Printf("Current config: %v\n", config)
+        },
     }
 }
 ```
